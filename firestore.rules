@@ -1,0 +1,126 @@
+rules_version = '2';
+
+// NoonRay portal - Firestore Security Rules
+// Paste this whole file into Firebase Console > Firestore Database > Rules, then click Publish.
+// Only publish AFTER the new website code is live and Email/Password sign-in is enabled (see README).
+//
+// When you add a new employee: add the same person here (username in lower case) and in app.js.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function staff() {
+      return {
+        'admin@noonray-db777.firebaseapp.com': {'name': 'Admin User', 'role': 'admin'},
+        'kaushal@noonray-db777.firebaseapp.com': {'name': 'Dr Kaushal Kumar Jha', 'role': 'admin'},
+        'rima@noonray-db777.firebaseapp.com': {'name': 'Rima Kumari Jha', 'role': 'admin'},
+        'hp@noonray-db777.firebaseapp.com': {'name': 'Hari Prasath S', 'role': 'employee'},
+        'lathieswar@noonray-db777.firebaseapp.com': {'name': 'CB Lathieswar Reddy', 'role': 'employee'},
+        'athivel@noonray-db777.firebaseapp.com': {'name': 'Athivel A', 'role': 'employee'},
+        'shareef@noonray-db777.firebaseapp.com': {'name': 'Ahamad shareef Sheik', 'role': 'employee'},
+        'haris@noonray-db777.firebaseapp.com': {'name': 'Haris E', 'role': 'employee'},
+        'pratik@noonray-db777.firebaseapp.com': {'name': 'Pratik Balbudhe ', 'role': 'employee'},
+        'venkat@noonray-db777.firebaseapp.com': {'name': 'Tammisetti Venkateswararao', 'role': 'employee'},
+        'karthik@noonray-db777.firebaseapp.com': {'name': 'Murali karthik Kuchan', 'role': 'intern'},
+        'rushil@noonray-db777.firebaseapp.com': {'name': 'Rushil Kumar M', 'role': 'employee'},
+        'aravindhanathan@noonray-db777.firebaseapp.com': {'name': 'Aravindhanathan Gurumoorthy', 'role': 'employee'},
+        'premkumar@noonray-db777.firebaseapp.com': {'name': 'Premkumar G', 'role': 'employee'},
+        'vigneshwaran@noonray-db777.firebaseapp.com': {'name': 'Vigneshwaran K', 'role': 'employee'},
+        'sakthi@noonray-db777.firebaseapp.com': {'name': 'Sakthi Prasanna S', 'role': 'employee'},
+        'devshree@noonray-db777.firebaseapp.com': {'name': 'Devshree Avinash Vengurlekar', 'role': 'intern'},
+        'noor@noonray-db777.firebaseapp.com': {'name': 'Noor Alam', 'role': 'employee'},
+        'madhu@noonray-db777.firebaseapp.com': {'name': 'Madhu Bhashini', 'role': 'intern'}
+      };
+    }
+
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email in staff();
+    }
+    function me()      { return staff()[request.auth.token.email]; }
+    function isAdmin() { return signedIn() && me().role == 'admin'; }
+    function myName()  { return me().name; }
+    function owns(data) { return signedIn() && data.employee == myName(); }
+
+    // Today's date in India (YYYY-MM-DD), taken from Google's server clock
+    function istToday() {
+      let t = request.time + duration.value(330, 'm');
+      return string(t.year()) + '-'
+        + (t.month() < 10 ? '0' : '') + string(t.month()) + '-'
+        + (t.day() < 10 ? '0' : '') + string(t.day());
+    }
+
+    // ---------- Tasks ----------
+    match /tasks/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      allow create, delete: if isAdmin();
+      // employees may only change status / remarks of their own tasks
+      allow update: if isAdmin() || (owns(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'remarks', 'updatedAt']));
+    }
+
+    // ---------- Projects ----------
+    match /projects/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---------- Attendance ----------
+    match /attendance/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      // check-in: own record, today only, time stamped by the server (cannot be faked)
+      allow create: if isAdmin() || (owns(request.resource.data)
+        && request.resource.data.keys().hasOnly(['employee', 'dateStr', 'status', 'checkInServerTime', 'checkOutServerTime'])
+        && request.resource.data.status == 'Present'
+        && request.resource.data.dateStr == istToday()
+        && request.resource.data.checkInServerTime == request.time
+        && request.resource.data.checkOutServerTime == null);
+      // check-out: once, own record, server time only
+      allow update: if isAdmin() || (owns(resource.data)
+        && resource.data.get('checkOutServerTime', null) == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutServerTime'])
+        && request.resource.data.checkOutServerTime == request.time);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Leaves ----------
+    match /leaves/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      allow create: if isAdmin() || (owns(request.resource.data)
+        && request.resource.data.status == 'Pending');
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------- Payslips ----------
+    match /payslips/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      allow write: if isAdmin();
+    }
+    match /payslip_reference/{id} {
+      allow read, write: if isAdmin();
+    }
+    match /payslip_settings/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---------- Company drive folder list ----------
+    match /drive_folders/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---------- Home-page clock sync (public, contains only a server timestamp) ----------
+    match /time_sync/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['ping'])
+        && request.resource.data.ping == request.time;
+      allow get, delete: if true;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

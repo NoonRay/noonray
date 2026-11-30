@@ -502,3 +502,30 @@ input[type="week"]::-webkit-calendar-picker-indicator:hover,
 input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
     opacity: 1;
 }
+
+
+/* --- HOME CALENDAR: month/year navigation + holiday highlight --- */
+.calendar-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.calendar-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cal-nav-btn, .cal-today-btn, .cal-select {
+    background: rgba(0,0,0,0.25); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 8px; height: 32px; font-size: 13px; font-family: inherit; cursor: pointer; transition: background 0.2s;
+}
+.cal-nav-btn { width: 32px; }
+.cal-today-btn { padding: 0 12px; font-weight: 600; }
+.cal-select { padding: 0 8px; }
+.cal-select option { background: #1e293b; color: #e2e8f0; }
+.cal-nav-btn:hover, .cal-today-btn:hover, .cal-select:hover { background: rgba(59,130,246,0.25); }
+.calendar-dates div.holiday-date {
+    background: rgba(34,197,94,0.18); border-color: rgba(34,197,94,0.55); color: #86efac; font-weight: 700; cursor: help; position: relative;
+}
+.calendar-dates div.holiday-date::after {
+    content: ""; position: absolute; top: 5px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: #22c55e;
+}
+.calendar-dates div.holiday-date.active-date { color: white; }
+.calendar-legend { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; color: #94a3b8; }
+.calendar-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.legend-holiday { background: rgba(34,197,94,0.6); border: 1px solid #22c55e; }
+.legend-today { background: #2563eb; border: 1px solid #3b82f6; }
+.calendar-holiday-note { color: #86efac; }

@@ -1,6 +1,26 @@
 import {
-    db, collection, addDoc, getDocs, updateDoc, deleteDoc, doc, serverTimestamp, getDoc, query, where
+    db, collection, addDoc, getDocs, updateDoc, deleteDoc, doc, serverTimestamp, getDoc, query, where,
+    auth, authReady, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut
 } from "./firebase.js";
+
+// =====================================================
+// SECURITY HELPERS
+// =====================================================
+// Stop other websites from loading this portal inside a hidden frame (clickjacking).
+if (window.top !== window.self) {
+    try { window.top.location = window.self.location.href; }
+    catch (e) { document.documentElement.style.display = "none"; }
+}
+
+// Escape any value before it is placed inside HTML (blocks script injection through
+// task titles, remarks, leave reasons, file names, etc.).
+function escHTML(v) {
+    return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+// Escape a value used as a '...' text argument inside an onclick="..." attribute.
+function jsAttr(v) {
+    return escHTML(JSON.stringify(String(v ?? "")).slice(1, -1).replace(/'/g, "\\'"));
+}
 
 // =====================================================
 // TIME SYNCHRONIZATION (TAMPER-PROOF UI CLOCK)
@@ -84,20 +104,45 @@ function parseFBDate(ts) {
 // =====================================================
 // COMPANY HOLIDAYS
 // =====================================================
-const COMPANY_HOLIDAYS = [
-     "2026-01-01",
-    "2026-01-15",
-    "2026-01-26",
-    "2026-04-03",
-    "2026-04-14",
-    "2026-05-27",
-    "2026-08-15",
-    "2026-09-14",
-    "2026-10-02", 
-    "2026-10-20",
-    "2026-11-09",
-    "2026-12-25"  
-];
+// Add a new year's list here every year (format "Name -DD.MM.YYYY").
+// Attendance, leave counting, the calendar highlight and the holiday list
+// all pick the dates up automatically.
+const HOLIDAY_LIST_BY_YEAR = {
+    2026: ["New Year         -01.01.2026",
+           "Pongal           -15.01.2026",
+           "Republic Day     -26.01.2026",
+           "Good Friday      -03.04.2026",
+           "Tamil New Year   -14.04.2026",
+           "Bakrid           -27.05.2026",
+           "Independence Day -15.08.2026",
+           "Vinayak Chaturthi-14.09.2026",
+           "Gandhi Jayanthi  -02.10.2026",
+           "Vijaya Dashami   -20.10.2026",
+           "Diwali           -09.11.2026",
+           "Christmas Day    -25.12.2026"],
+    // 2027: same 12 holidays, dates from the Tamil Nadu Government 2027 public holiday list.
+    // Bakrid depends on moon sighting - change it if the company announces another date.
+    2027: ["New Year         -01.01.2027",
+           "Pongal           -15.01.2027",
+           "Republic Day     -26.01.2027",
+           "Good Friday      -26.03.2027",
+           "Tamil New Year   -14.04.2027",
+           "Bakrid           -17.05.2027",
+           "Independence Day -15.08.2027",
+           "Vinayak Chaturthi-04.09.2027",
+           "Gandhi Jayanthi  -02.10.2027",
+           "Vijaya Dashami   -09.10.2027",
+           "Diwali           -28.10.2027",
+           "Christmas Day    -25.12.2027"]
+};
+
+// "YYYY-MM-DD" -> holiday name, built from every year above
+const HOLIDAY_NAMES = {};
+Object.values(HOLIDAY_LIST_BY_YEAR).flat().forEach(h => {
+    const m = h.match(/^(.*?)\s*-\s*(\d{2})\.(\d{2})\.(\d{4})\s*$/);
+    if (m) HOLIDAY_NAMES[`${m[4]}-${m[3]}-${m[2]}`] = m[1].trim();
+});
+const COMPANY_HOLIDAYS = Object.keys(HOLIDAY_NAMES);
 
 function isWorkingDay(date) {
     if (!date || isNaN(date.getTime())) return false;
@@ -127,32 +172,85 @@ function updateClockAndDate() {
 }
 
 // ---------------- CALENDAR ----------------
+const MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+let calendarView = null; // { year, month } shown on the home-page calendar
+
+function getISTParts() {
+    const istDate = new Date(getTrueDate().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+    return { year: istDate.getFullYear(), month: istDate.getMonth(), day: istDate.getDate() };
+}
+
+function setupCalendarControls() {
+    const monthSel = document.getElementById("calMonthSelect");
+    const yearSel = document.getElementById("calYearSelect");
+    if (!monthSel || !yearSel || monthSel.options.length) return;
+    const today = getISTParts();
+    MONTH_NAMES.forEach((name, i) => monthSel.appendChild(new Option(name, i)));
+    const years = Object.keys(HOLIDAY_LIST_BY_YEAR).map(Number);
+    const fromYear = Math.min(today.year - 1, ...years);
+    const toYear = Math.max(today.year + 5, ...years);
+    for (let y = fromYear; y <= toYear; y++) yearSel.appendChild(new Option(y, y));
+    monthSel.onchange = () => { calendarView.month = Number(monthSel.value); generateCalendar(); };
+    yearSel.onchange = () => { calendarView.year = Number(yearSel.value); generateCalendar(); };
+    document.getElementById("calPrevBtn")?.addEventListener("click", () => changeCalendarMonth(-1));
+    document.getElementById("calNextBtn")?.addEventListener("click", () => changeCalendarMonth(1));
+    document.getElementById("calTodayBtn")?.addEventListener("click", () => { calendarView = null; generateCalendar(); });
+}
+
+function changeCalendarMonth(step) {
+    let m = calendarView.month + step, y = calendarView.year;
+    if (m < 0) { m = 11; y--; }
+    if (m > 11) { m = 0; y++; }
+    const yearSel = document.getElementById("calYearSelect");
+    if (yearSel && !Array.from(yearSel.options).some(o => Number(o.value) === y)) {
+        const opt = new Option(y, y);
+        if (step < 0) yearSel.insertBefore(opt, yearSel.firstChild); else yearSel.appendChild(opt);
+    }
+    calendarView = { year: y, month: m };
+    generateCalendar();
+}
+
 function generateCalendar() {
     const monthYear = document.getElementById("monthYear");
     const calendarDates = document.getElementById("calendarDates");
     if(!monthYear || !calendarDates) return;
 
-    const now = getTrueDate();
-    const istString = now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
-    const istDate = new Date(istString);
-    
-    const year = istDate.getFullYear();
-    const month = istDate.getMonth();
-    const currentDay = istDate.getDate();
+    setupCalendarControls();
+    const today = getISTParts();
+    if (!calendarView) calendarView = { year: today.year, month: today.month };
+    const year = calendarView.year;
+    const month = calendarView.month;
 
-    const monthNames = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-    
-    monthYear.innerText = `${monthNames[month]} ${year}`;
+    monthYear.innerText = `${MONTH_NAMES[month]} ${year}`;
+    const monthSel = document.getElementById("calMonthSelect");
+    const yearSel = document.getElementById("calYearSelect");
+    if (monthSel) monthSel.value = month;
+    if (yearSel) yearSel.value = year;
+
     const firstDay = new Date(year, month, 1).getDay();
     const totalDays = new Date(year, month + 1, 0).getDate();
 
     calendarDates.innerHTML = "";
+    const monthHolidays = [];
     for(let i = 0; i < firstDay; i++){ calendarDates.appendChild(document.createElement("div")); }
     for(let day = 1; day <= totalDays; day++){
         const dayBox = document.createElement("div");
         dayBox.innerText = day;
-        if(day === currentDay) dayBox.classList.add("active-date");
+        const key = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+        if (HOLIDAY_NAMES[key]) {
+            dayBox.classList.add("holiday-date");
+            dayBox.title = HOLIDAY_NAMES[key];
+            monthHolidays.push(`${day} ${MONTH_NAMES[month].slice(0, 3)} - ${HOLIDAY_NAMES[key]}`);
+        }
+        if(year === today.year && month === today.month && day === today.day) dayBox.classList.add("active-date");
         calendarDates.appendChild(dayBox);
+    }
+
+    const note = document.getElementById("calendarHolidayNote");
+    if (note) {
+        if (monthHolidays.length) note.innerText = "Holidays this month: " + monthHolidays.join("  |  ");
+        else if (!HOLIDAY_LIST_BY_YEAR[year]) note.innerText = `Holiday list for ${year} has not been added yet.`;
+        else note.innerText = "No company holidays this month.";
     }
 }
 
@@ -160,18 +258,8 @@ function generateCalendar() {
 function loadHolidays(){
     const holidayList = document.getElementById("holidayList");
     if(!holidayList) return;
-    const holidays = ["New Year         -01.01.2026", 
-                      "Pongal           -15.01.2026", 
-                      "Republic Day     -26.01.2026",
-                      "Good Friday      -03.04.2026",
-                      "Tamil New Year   -14.04.2026",
-                      "Bakrid           -27.05.2026",
-                      "Independence Day -15.08.2026",
-                      "Vinayak Chaturthi-14.09.2026",
-                      "Gandhi Jayanthi  -02.10.2026",
-                      "Vijaya Dashami   -20.10.2026",
-                      "Diwali           -09.11.2026",
-                      "Christmas Day    -25.12.2026"];
+    const currentYear = getISTParts().year;
+    const holidays = HOLIDAY_LIST_BY_YEAR[currentYear] || [`Holiday list for ${currentYear} has not been added yet`];
     holidayList.innerHTML = "";
     holidays.forEach(h => {
         const li = document.createElement("li");
@@ -181,26 +269,49 @@ function loadHolidays(){
 }
 
 // ---------------- USERS ----------------
+// Passwords are NOT stored in this file any more. pwHash is a one-way (PBKDF2) hash of the
+// ORIGINAL password. It is only used the first time a person signs in, to create their
+// secure Firebase login.
+// New employee: add a line here AND in firestore.rules (see README).
 const users = [
-    { email: "admin", password: "NR000", name: "Admin User", role: "admin" },
-    { email: "kaushal", password: "NR001", name: "Dr Kaushal Kumar Jha", role: "admin" },
-    { email: "rima", password: "NR002", name: "Rima Kumari Jha", role: "admin" },
-    { email: "HP", password: "NR006", name: "Hari Prasath S", role: "employee" },
-    { email: "lathieswar", password: "NR008", name: "CB Lathieswar Reddy", role: "employee" },
-    { email: "athivel", password: "NR009", name: "Athivel A", role: "employee" },
-    { email: "shareef", password: "NR007", name: "Ahamad shareef Sheik", role: "employee" },
-    { email: "haris", password: "NR010", name: "Haris E", role: "employee" },
-    { email: "pratik", password: "NR011", name: "Pratik Balbudhe ", role: "employee" },
-    { email: "venkat", password: "NR012", name: "Tammisetti Venkateswararao", role: "employee",joiningDate: "2026-06-23"},
-    { email: "karthik", password: "NRIN02", name: "Murali karthik Kuchan", role: "intern" },
-    { email: "rushil", password: "NRIN04", name: "Rushil Kumar M", role: "employee" },
-    { email: "aravindhanathan", password: "NRIN05", name: "Aravindhanathan Gurumoorthy", role: "employee" },
-    { email: "premkumar", password: "NRIN011", name: "Premkumar G", role: "employee" },
-    { email: "vigneshwaran", password: "NRIN013", name: "Vigneshwaran K", role: "employee", joiningDate: "2026-06-10" },
-    { email: "sakthi", password: "NRIN014", name: "Sakthi Prasanna S", role: "employee", joiningDate: "2026-06-10" },
-    { email: "devshree", password: "NRIN020", name: "Devshree Avinash Vengurlekar", role: "intern", joiningDate: "2026-08-03" },
-    { email: "noor", password: "NR018", name: "Noor Alam", role: "employee", joiningDate: "2026-09-15" },
-    { email: "madhu", password: "NRIN021", name: "Madhu Bhashini", role: "intern", joiningDate: "2026-11-16" }
+    { email: "admin", name: "Admin User", role: "admin",
+      pwHash: "7a79724e5400e35153f6cbf822a878464b2c403e88e91ea3919f6cc862602f6f" },
+    { email: "kaushal", name: "Dr Kaushal Kumar Jha", role: "admin",
+      pwHash: "ce875692936c96aae1a17781c74672c23023a2ed8a3b98522273079e2fc15e94" },
+    { email: "rima", name: "Rima Kumari Jha", role: "admin",
+      pwHash: "0796f8fcf28fd3bacf93d3bf0b161201d6a920ceef5dd24ed23ab8c530e24762" },
+    { email: "HP", name: "Hari Prasath S", role: "employee",
+      pwHash: "42380ee3535df0bca57ec091e31255176726032d2eaf90085fd35bca9c89d9b9" },
+    { email: "lathieswar", name: "CB Lathieswar Reddy", role: "employee",
+      pwHash: "fd3db7e05e0daa62f3d69223f191ebc9410aaad75c4aeca9ab18938f9ffb2442" },
+    { email: "athivel", name: "Athivel A", role: "employee",
+      pwHash: "138708dba48984f6cc0979c690e9817543e41defacc9a82c50a7042331e453b9" },
+    { email: "shareef", name: "Ahamad shareef Sheik", role: "employee",
+      pwHash: "08ec8499216d69211c672779c7e8490d58ea9a847bd876600cee49589abc14ae" },
+    { email: "haris", name: "Haris E", role: "employee",
+      pwHash: "ea14b00b90e265a2945dbe63bcc1375ac6e297d4fe715ecb302dfe9e7f322023" },
+    { email: "pratik", name: "Pratik Balbudhe ", role: "employee",
+      pwHash: "6fab08b6824d2c1550f7dcb551f1ec9cf7ba03db389a907b7e47fce5df8abd0b" },
+    { email: "venkat", name: "Tammisetti Venkateswararao", role: "employee", joiningDate: "2026-06-23",
+      pwHash: "9827641a107aa2dfa475e970f43cbd71090ab31f4fba9007cded2b96f3861bbd" },
+    { email: "karthik", name: "Murali karthik Kuchan", role: "intern",
+      pwHash: "73910181eb519002686c45fa0cfd59585f93ddca2d5d1166aa35bc79b988f881" },
+    { email: "rushil", name: "Rushil Kumar M", role: "employee",
+      pwHash: "998ee756f50aec4d714126c7c92ebfd8f342a8cb1098280c9e31b4d31c422cb5" },
+    { email: "aravindhanathan", name: "Aravindhanathan Gurumoorthy", role: "employee",
+      pwHash: "3aef00f530cab8af2c190c450ba0254d0f057e872627aac27ae13620c6632a02" },
+    { email: "premkumar", name: "Premkumar G", role: "employee",
+      pwHash: "4bff2b374e288cbcb117cae4e11920d46ff099c202d4f48b8e376e917b1e3a32" },
+    { email: "vigneshwaran", name: "Vigneshwaran K", role: "employee", joiningDate: "2026-06-10",
+      pwHash: "050ccef115a28f4bcc6bab399eaa80b18e91574a31a91520f1d36866725afb8d" },
+    { email: "sakthi", name: "Sakthi Prasanna S", role: "employee", joiningDate: "2026-06-10",
+      pwHash: "922c521e2aad7d2fbeb73d5f34a280d5c10697b0c3ba2635d94a9c3c9cdc5519" },
+    { email: "devshree", name: "Devshree Avinash Vengurlekar", role: "intern", joiningDate: "2026-08-03",
+      pwHash: "0eac9ad861bb91fb3da4340439dd873f328c9f1639c2a48ea4965a280e0a223c" },
+    { email: "noor", name: "Noor Alam", role: "employee", joiningDate: "2026-09-15",
+      pwHash: "90abbc7ce97c2e23ac900c6521f06925b09c3af6766b20dbc02dcb41772af229" },
+    { email: "madhu", name: "Madhu Bhashini", role: "intern", joiningDate: "2026-11-16",
+      pwHash: "a98f022b9b8c3e58cc7008fdbbad860323c2889814b3787ac25622b7994969a5" }
 ];
 
 function populateEmployeeDropdown() {
@@ -227,14 +338,105 @@ function renderAdminEmployees() {
                 <tr>
                     <td>
                         <a href="#" style="color:#3b82f6; text-decoration:underline; cursor:pointer;" 
-                           onclick="TaskTracker.viewEmployeeDetails('${user.name}')">${user.name}</a>
+                           onclick="TaskTracker.viewEmployeeDetails('${jsAttr(user.name)}')">${escHTML(user.name)}</a>
                     </td>
-                    <td>${user.email}</td>
-                    <td><span style="text-transform: capitalize;">${user.role}</span></td>
+                    <td>${escHTML(user.email)}</td>
+                    <td><span style="text-transform: capitalize;">${escHTML(user.role)}</span></td>
                 </tr>
             `;
         }
     });
+}
+
+// ---------------- AUTHENTICATION ----------------
+// Set to false once every employee has signed in at least once (see README).
+// It stops anyone from creating a login with an old (original) password.
+const ALLOW_FIRST_LOGIN_SETUP = true;
+
+const AUTH_EMAIL_DOMAIN = "noonray-db777.firebaseapp.com";
+const MAX_FAILED_LOGINS = 5;
+const LOCKOUT_MS = 60 * 1000;
+const AUTH_UNAVAILABLE = ["auth/operation-not-allowed", "auth/configuration-not-found"];
+const BAD_CREDENTIALS = ["auth/invalid-credential", "auth/invalid-login-credentials", "auth/user-not-found", "auth/wrong-password", "auth/invalid-email"];
+
+const toAuthEmail = (username) => `${String(username).toLowerCase()}@${AUTH_EMAIL_DOMAIN}`;
+const toAuthPassword = (password) => `NoonRay#${password}`;
+
+async function hashPassword(username, password) {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", salt: enc.encode("noonray:" + username), iterations: 150000, hash: "SHA-256" }, key, 256);
+    return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function publicUser(u) {
+    const { pwHash, ...rest } = u;
+    return rest;
+}
+
+function readSession() {
+    try { return JSON.parse(sessionStorage.getItem("loggedInUser")); } catch (e) { return null; }
+}
+
+function clearSession() {
+    sessionStorage.removeItem("loggedInUser");
+    sessionStorage.removeItem("currentAdminView");
+    sessionStorage.removeItem("currentEmployeeView");
+    sessionStorage.removeItem("currentEmployeeDetailName");
+}
+
+function loginLockedFor() {
+    try {
+        const s = JSON.parse(localStorage.getItem("nrLoginGuard") || "{}");
+        return s.until && s.until > Date.now() ? Math.ceil((s.until - Date.now()) / 1000) : 0;
+    } catch (e) { return 0; }
+}
+function recordLoginFailure() {
+    try {
+        const s = JSON.parse(localStorage.getItem("nrLoginGuard") || "{}");
+        const fails = (s.until && s.until <= Date.now() ? 0 : (s.fails || 0)) + 1;
+        localStorage.setItem("nrLoginGuard", JSON.stringify(fails >= MAX_FAILED_LOGINS ? { fails: 0, until: Date.now() + LOCKOUT_MS } : { fails }));
+    } catch (e) {}
+}
+function clearLoginFailures() { try { localStorage.removeItem("nrLoginGuard"); } catch (e) {} }
+
+// Checks username + password. Returns "firebase" or "legacy", or throws an Error with a message for the user.
+async function authenticate(user, password) {
+    const email = toAuthEmail(user.email);
+    const fbPassword = toAuthPassword(password);
+    try {
+        await signInWithEmailAndPassword(auth, email, fbPassword);
+        return "firebase";
+    } catch (err) {
+        const code = err?.code || "";
+        if (code === "auth/too-many-requests") throw new Error("Too many attempts. Please wait a few minutes and try again.");
+        if (code === "auth/network-request-failed") throw new Error("Network error. Check your internet connection and try again.");
+
+        const originalOk = (await hashPassword(user.email, password)) === user.pwHash;
+
+        // Firebase Authentication not switched on yet -> keep the portal working exactly as before.
+        if (AUTH_UNAVAILABLE.includes(code)) {
+            if (!originalOk) throw new Error("Invalid Email or Password");
+            console.warn("Firebase Authentication (Email/Password) is not enabled yet - using basic login. See README.");
+            return "legacy";
+        }
+        if (!BAD_CREDENTIALS.includes(code)) { console.error(err); throw new Error("Login failed. Please try again."); }
+
+        // First sign-in with the original password: create the secure login account.
+        if (!originalOk || !ALLOW_FIRST_LOGIN_SETUP) throw new Error("Invalid Email or Password");
+        try {
+            await createUserWithEmailAndPassword(auth, email, fbPassword);
+            return "firebase";
+        } catch (err2) {
+            if (AUTH_UNAVAILABLE.includes(err2?.code)) return "legacy";
+            if (err2?.code === "auth/admin-restricted-operation") {
+                throw new Error("Your secure login has not been set up yet. Please contact the admin.");
+            }
+            // email-already-in-use => the password was changed, so the original one no longer works
+            throw new Error("Invalid Email or Password");
+        }
+    }
 }
 
 const currentPage = window.location.pathname.split("/").pop();
@@ -294,30 +496,61 @@ const TaskTracker = {
         }
     },
 
-    login(){
+    async login(){
         const email = document.getElementById("email")?.value.trim();
         const password = document.getElementById("password")?.value.trim();
-        const user = users.find(u => u.email === email && u.password === password);
+        const btn = document.querySelector('button[onclick="TaskTracker.login()"]');
 
-        if(!user){ alert("Invalid Email or Password"); return; }
-        sessionStorage.setItem("loggedInUser", JSON.stringify(user));
-        window.location.href = user.role === "admin" ? "admin.html" : "employee.html";
+        const wait = loginLockedFor();
+        if (wait) { alert(`Too many failed attempts. Please try again in ${wait} seconds.`); return; }
+
+        const user = users.find(u => u.email === email);
+        if(!user || !password){ recordLoginFailure(); alert("Invalid Email or Password"); return; }
+
+        const originalBtn = btn ? btn.innerHTML : "";
+        if (btn) { btn.disabled = true; btn.innerText = "Signing in..."; }
+        try {
+            const authMode = await authenticate(user, password);
+            clearLoginFailures();
+            sessionStorage.setItem("loggedInUser", JSON.stringify({ ...publicUser(user), authMode, loginAt: Date.now() }));
+            window.location.href = user.role === "admin" ? "admin.html" : "employee.html";
+        } catch (e) {
+            recordLoginFailure();
+            alert(e.message || "Invalid Email or Password");
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerHTML = originalBtn; }
+        }
     },
 
     checkAuth(){
-        if(currentPage === "index.html" || currentPage === "") return;
-        const user = JSON.parse(sessionStorage.getItem("loggedInUser"));
-        if(!user && currentPage !== "login.html"){
-            window.location.href = "login.html"; return;
+        if(currentPage === "index.html" || currentPage === "") return true;
+        if(currentPage === "login.html") return true;
+
+        const stored = readSession();
+        // Re-check the session against the real user list so a role cannot be edited in the browser.
+        const user = stored && users.find(u => u.email === stored.email && u.name === stored.name);
+        const expired = !stored;
+        const firebaseLost = !!stored && stored.authMode === "firebase" &&
+            (!auth.currentUser || auth.currentUser.email !== toAuthEmail(stored.email));
+
+        if(!user || expired || firebaseLost){
+            clearSession();
+            signOut(auth).catch(() => {});
+            window.location.replace("login.html"); return false;
         }
+        if(currentPage === "admin.html" && user.role !== "admin"){
+            window.location.replace("employee.html"); return false;
+        }
+        sessionStorage.setItem("loggedInUser", JSON.stringify({ ...publicUser(user), authMode: stored.authMode, loginAt: stored.loginAt }));
+
         const username = document.getElementById("username");
-        if(username && user) username.innerText = `${user.name} (${user.role})`;
+        if(username) username.innerText = `${user.name} (${user.role})`;
+        return true;
     },
 
-    logout(){
-        sessionStorage.removeItem("loggedInUser"); 
-        sessionStorage.removeItem("currentAdminView"); 
-        sessionStorage.removeItem("currentEmployeeView"); 
+    async logout(){
+        clearSession();
+        try { await signOut(auth); } catch (e) {}
         window.location.href = "index.html";
     },
 
@@ -414,15 +647,15 @@ const TaskTracker = {
                 const id = docSnap.id;
                 
                 if(table) {
-                    const escName = (proj.name || "").replace(/'/g, "\\'");
-                    const escDesc = (proj.description || "").replace(/'/g, "\\'");
+                    const escName = jsAttr(proj.name || "");
+                    const escDesc = jsAttr(proj.description || "");
                     table.innerHTML += `
                         <tr>
-                            <td><strong>${proj.name}</strong></td>
-                            <td>${proj.description}</td>
+                            <td><strong>${escHTML(proj.name)}</strong></td>
+                            <td>${escHTML(proj.description)}</td>
                             <td>
-                                <button class="action-btn edit-btn" onclick="TaskTracker.editProject('${id}', '${escName}', '${escDesc}')">Edit</button>
-                                <button class="action-btn delete-btn" onclick="TaskTracker.deleteProject('${id}')">Delete</button>
+                                <button class="action-btn edit-btn" onclick="TaskTracker.editProject('${jsAttr(id)}', '${escName}', '${escDesc}')">Edit</button>
+                                <button class="action-btn delete-btn" onclick="TaskTracker.deleteProject('${jsAttr(id)}')">Delete</button>
                             </td>
                         </tr>
                     `;
@@ -562,7 +795,7 @@ const TaskTracker = {
                 table.innerHTML += `
                     <tr style="background-color: #334155; border-top: 3px solid #475569; border-bottom: 2px solid #1e293b;">
                         <td colspan="7" style="padding: 12px 15px; font-size: 16px; font-weight: bold; color: #ffffff; text-align: left;">
-                            📁 ${project} 
+                            📁 ${escHTML(project)}  
                             <span style="font-size: 12px; font-weight: normal; color: #ffffff; margin-left: 10px; background: #475569; padding: 4px 10px; border-radius: 12px;">
                                 ${tasks.length} Task${tasks.length > 1 ? 's' : ''}
                             </span>
@@ -572,33 +805,33 @@ const TaskTracker = {
 
                 tasks.forEach((task)=>{
                     const taskId = task.id;
-                    const escTitle = (task.title || "").replace(/'/g, "\\'").replace(/"/g, "&quot;").replace(/(\r\n|\n|\r)/gm, " ");
-                    const escDesc = (task.description || "").replace(/'/g, "\\'").replace(/"/g, "&quot;").replace(/(\r\n|\n|\r)/gm, " ");
-                    const escEmp = (task.employee || "").replace(/'/g, "\\'").replace(/"/g, "&quot;");
-                    const escProj = (task.project || "None").replace(/'/g, "\\'").replace(/"/g, "&quot;");
+                    const escTitle = jsAttr((task.title || "").replace(/(\r\n|\n|\r)/gm, " "));
+                    const escDesc = jsAttr((task.description || "").replace(/(\r\n|\n|\r)/gm, " "));
+                    const escEmp = jsAttr(task.employee || "");
+                    const escProj = jsAttr(task.project || "None");
 
                     let statusBadge = "";
                     if (task.status === "Work Done") {
-                        statusBadge = `<span style="background:#10b981; color:white; padding:4px 8px; border-radius:6px; font-size:12px; font-weight:bold;">${task.status}</span>`;
+                        statusBadge = `<span style="background:#10b981; color:white; padding:4px 8px; border-radius:6px; font-size:12px; font-weight:bold;">${escHTML(task.status)}</span>`;
                     } else if (task.status === "Work In Progress") {
-                        statusBadge = `<span style="background:#f59e0b; color:white; padding:4px 8px; border-radius:6px; font-size:12px; font-weight:bold;">${task.status}</span>`;
+                        statusBadge = `<span style="background:#f59e0b; color:white; padding:4px 8px; border-radius:6px; font-size:12px; font-weight:bold;">${escHTML(task.status)}</span>`;
                     } else {
-                        statusBadge = `<span style="background:#64748b; color:white; padding:4px 8px; border-radius:6px; font-size:12px; font-weight:bold;">${task.status}</span>`;
+                        statusBadge = `<span style="background:#64748b; color:white; padding:4px 8px; border-radius:6px; font-size:12px; font-weight:bold;">${escHTML(task.status)}</span>`;
                     }
 
                     table.innerHTML += `
                     <tr>
-                        <td style="font-weight: 500; color: #ffffff; padding-left: 20px;">${task.title}</td>
-                        <td style="color: #e2e8f0; font-size: 13px;">${task.project || '-'}</td>
-                        <td style="font-weight: bold; color: #60a5fa;">${task.employee}</td>
-                        <td style="font-size: 12px; color: #e2e8f0;">S: ${task.startDate || 'N/A'}<br>E: ${task.endDate || 'N/A'}</td>
+                        <td style="font-weight: 500; color: #ffffff; padding-left: 20px;">${escHTML(task.title)}</td>
+                        <td style="color: #e2e8f0; font-size: 13px;">${escHTML(task.project || '-')}</td>
+                        <td style="font-weight: bold; color: #60a5fa;">${escHTML(task.employee)}</td>
+                        <td style="font-size: 12px; color: #e2e8f0;">S: ${escHTML(task.startDate || 'N/A')}<br>E: ${escHTML(task.endDate || 'N/A')}</td>
                         <td>${statusBadge}</td>
-                        <td style="font-size: 13px; color: #e2e8f0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${task.remarks || ''}">
-                            ${task.remarks || '<em style="color:#94a3b8;">None</em>'}
+                        <td style="font-size: 13px; color: #e2e8f0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escHTML(task.remarks || '')}">
+                            ${task.remarks ? escHTML(task.remarks) : '<em style="color:#94a3b8;">None</em>'}
                         </td>
                         <td>
-                            <button class="action-btn edit-btn" style="padding: 6px 12px; margin-right: 4px;" onclick="TaskTracker.editTask('${taskId}', '${escTitle}', '${escDesc}', '${escEmp}', '${escProj}', '${task.startDate}', '${task.endDate}')">Edit</button>
-                            <button class="action-btn delete-btn" style="padding: 6px 12px;" onclick="TaskTracker.deleteTask('${taskId}')">Delete</button>
+                            <button class="action-btn edit-btn" style="padding: 6px 12px; margin-right: 4px;" onclick="TaskTracker.editTask('${jsAttr(taskId)}', '${escTitle}', '${escDesc}', '${escEmp}', '${escProj}', '${jsAttr(task.startDate)}', '${jsAttr(task.endDate)}')">Edit</button>
+                            <button class="action-btn delete-btn" style="padding: 6px 12px;" onclick="TaskTracker.deleteTask('${jsAttr(taskId)}')">Delete</button>
                         </td>
                     </tr>`;
                 });
@@ -639,13 +872,13 @@ const TaskTracker = {
             myTasks.forEach((task)=>{
                 table.innerHTML += `
                 <tr>
-                    <td><strong>${task.project || 'None'}</strong></td>
-                    <td>${task.title}</td>
-                    <td>${task.description}</td>
-                    <td>${task.startDate || 'N/A'}</td>
-                    <td>${task.endDate || 'N/A'}</td>
+                    <td><strong>${escHTML(task.project || 'None')}</strong></td>
+                    <td>${escHTML(task.title)}</td>
+                    <td>${escHTML(task.description)}</td>
+                    <td>${escHTML(task.startDate || 'N/A')}</td>
+                    <td>${escHTML(task.endDate || 'N/A')}</td>
                     <td>
-                        <select class="status-select" id="status-${task.id}">
+                        <select class="status-select" id="status-${escHTML(task.id)}">
                             <option ${task.status === "Not Started Yet" ? "selected" : ""}>Not Started Yet</option>
                             <option ${task.status === "Work In Progress" ? "selected" : ""}>Work In Progress</option>
                             <option ${task.status === "Work Done" ? "selected" : ""}>Work Done</option>
@@ -654,11 +887,11 @@ const TaskTracker = {
                     <td>
                         <textarea 
                             class="remark-box" 
-                            id="remark-${task.id}" 
-                            oninput="this.style.height = ''; this.style.height = this.scrollHeight + 'px'">${task.remarks || ""}
+                            id="remark-${escHTML(task.id)}"  
+                            oninput="this.style.height = ''; this.style.height = this.scrollHeight + 'px'">${escHTML(task.remarks || "")}
                         </textarea>
                     </td>
-                   <td><button id="saveBtn-${task.id}" class="save-btn" onclick="TaskTracker.updateTask('${task.id}')">Save</button></td>
+                   <td><button id="saveBtn-${escHTML(task.id)}" class="save-btn" onclick="TaskTracker.updateTask('${jsAttr(task.id)}')">Save</button></td>
                 </tr>`;
             });
             
@@ -832,14 +1065,14 @@ const TaskTracker = {
                 if (leavesTable) {
                     leavesTable.innerHTML += `
                         <tr>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${l.leaveType || '-'}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${l.dayType || '-'}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${l.fromDate || '-'}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${l.toDate || '-'}</td>
-                            <td style="color: ${statusColor}; border-bottom: 1px solid #e2e8f0;"><strong>${l.status || '-'}</strong></td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${l.reason || '-'}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(l.leaveType || '-')}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(l.dayType || '-')}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(l.fromDate || '-')}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(l.toDate || '-')}</td>
+                            <td style="color: ${statusColor}; border-bottom: 1px solid #e2e8f0;"><strong>${escHTML(l.status || '-')}</strong></td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(l.reason || '-')}</td>
                             <td style="color: black; border-bottom: 1px solid #e2e8f0;">
-                                ${l.status === 'Auto-Marked' ? `<button class="action-btn" style="background:#10b981; padding: 4px 8px; font-size: 11px;" onclick="TaskTracker.markAutoLeaveAsPresent('${employeeName}', '${l.fromDate}')"><i class="fa-solid fa-check"></i> Mark Present</button>` : '-'}
+                                ${l.status === 'Auto-Marked' ? `<button class="action-btn" style="background:#10b981; padding: 4px 8px; font-size: 11px;" onclick="TaskTracker.markAutoLeaveAsPresent('${jsAttr(employeeName)}', '${jsAttr(l.fromDate)}')"><i class="fa-solid fa-check"></i> Mark Present</button>` : '-'}
                             </td>
                         </tr>
                     `;
@@ -900,11 +1133,11 @@ const TaskTracker = {
                 if(attendanceTable) { 
                     attendanceTable.innerHTML += `
                         <tr>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${displayDate}</td>
-                            <td style="border-bottom: 1px solid #e2e8f0; ${statusColor}"><strong>${att.status}</strong></td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${checkInText}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${checkOutText}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;"><strong>${totalTimeText}</strong></td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(displayDate)}</td>
+                            <td style="border-bottom: 1px solid #e2e8f0; ${statusColor}"><strong>${escHTML(att.status)}</strong></td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(checkInText)}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(checkOutText)}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;"><strong>${escHTML(totalTimeText)}</strong></td>
                         </tr>
                     `;
                 }
@@ -936,12 +1169,12 @@ const TaskTracker = {
                 if(taskTable) {
                     taskTable.innerHTML += `
                         <tr>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${task.project || 'None'}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${task.title}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${task.startDate || '-'}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${task.endDate || '-'}</td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;"><strong>${task.status}</strong></td>
-                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${task.remarks || '-'}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(task.project || 'None')}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(task.title)}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(task.startDate || '-')}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(task.endDate || '-')}</td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;"><strong>${escHTML(task.status)}</strong></td>
+                            <td style="color: black; border-bottom: 1px solid #e2e8f0;">${escHTML(task.remarks || '-')}</td>
                         </tr>
                     `;
                 }
@@ -1024,7 +1257,7 @@ const TaskTracker = {
                 return;
             }
 
-            let statusHtml = `<span style="color: ${todayRecord.status === 'Present' ? '#10b981' : '#eab308'}; font-weight: bold;">Status: ${todayRecord.status}</span><br><br>`;
+            let statusHtml = `<span style="color: ${todayRecord.status === 'Present' ? '#10b981' : '#eab308'}; font-weight: bold;">Status: ${escHTML(todayRecord.status)}</span><br><br>`;
             
             if (todayRecord.checkInServerTime) {
                 const ciDate = parseFBDate(todayRecord.checkInServerTime);
@@ -1046,9 +1279,9 @@ const TaskTracker = {
                     }
                 }
             } else {
-                statusHtml += `<strong>Check In:</strong> <span style="color: white;">${todayRecord.checkInTime || todayRecord.checkIn || '-'}</span><br>`;
-                statusHtml += `<strong>Check Out:</strong> <span style="color: white;">${todayRecord.checkOutTime || todayRecord.checkOut || '-'}</span><br>`;
-                statusHtml += `<br><strong style="color: #60a5fa;">Total Hours: ${todayRecord.totalTime || todayRecord.totalHours || '-'}</strong>`;
+                statusHtml += `<strong>Check In:</strong> <span style="color: white;">${escHTML(todayRecord.checkInTime || todayRecord.checkIn || '-')}</span><br>`;
+                statusHtml += `<strong>Check Out:</strong> <span style="color: white;">${escHTML(todayRecord.checkOutTime || todayRecord.checkOut || '-')}</span><br>`;
+                statusHtml += `<br><strong style="color: #60a5fa;">Total Hours: ${escHTML(todayRecord.totalTime || todayRecord.totalHours || '-')}</strong>`;
             }
 
             msgElement.innerHTML = statusHtml;
@@ -1143,7 +1376,7 @@ const TaskTracker = {
 
         const selectedDateObj = new Date(filterDate + 'T00:00:00');
         if (!isWorkingDay(selectedDateObj)) {
-            table.innerHTML = `<tr><td colspan='6' style='text-align:center; color:#ef4444;'>${filterDate} is a Non-Working Day (Sunday or Even Saturday). No attendance required.</td></tr>`;
+            table.innerHTML = `<tr><td colspan='6' style='text-align:center; color:#ef4444;'>${escHTML(filterDate)} is a Non-Working Day (Sunday or Even Saturday). No attendance required.</td></tr>`;
             return;
         }
 
@@ -1197,17 +1430,17 @@ const TaskTracker = {
 
                     table.innerHTML += `
                         <tr>
-                            <td><strong>${record.employee}</strong></td>
-                            <td>${formattedRecordDate}</td>
-                            <td><span style="background: ${statusColor}; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px;">${record.status}</span></td>
-                            <td>${checkInText}</td>
-                            <td>${checkOutText}</td>
-                            <td><strong>${totalTimeText}</strong></td>
+                            <td><strong>${escHTML(record.employee)}</strong></td>
+                            <td>${escHTML(formattedRecordDate)}</td>
+                            <td><span style="background: ${statusColor}; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px;">${escHTML(record.status)}</span></td>
+                            <td>${escHTML(checkInText)}</td>
+                            <td>${escHTML(checkOutText)}</td>
+                            <td><strong>${escHTML(totalTimeText)}</strong></td>
                         </tr>
                     `;
                 }
             });
-            if (!hasRecords) table.innerHTML = `<tr><td colspan='6' style='text-align:center; color:#94a3b8;'>No attendance logged for ${filterDate}.</td></tr>`;
+            if (!hasRecords) table.innerHTML = `<tr><td colspan='6' style='text-align:center; color:#94a3b8;'>No attendance logged for ${escHTML(filterDate)}.</td></tr>`;
         } catch (error) { console.error(error); }
     },
 
@@ -1296,9 +1529,9 @@ const TaskTracker = {
                 const task = doc.data();
                 table.innerHTML += `
                 <tr>
-                    <td>${task.title}</td>
-                    <td>${task.employee}</td>
-                    <td><span style="background:#1e293b; padding:4px 8px; border-radius:4px; font-size:12px;">${task.status}</span></td>
+                    <td>${escHTML(task.title)}</td>
+                    <td>${escHTML(task.employee)}</td>
+                    <td><span style="background:#1e293b; padding:4px 8px; border-radius:4px; font-size:12px;">${escHTML(task.status)}</span></td>
                 </tr>`;
             });
 
@@ -1466,12 +1699,12 @@ const TaskTracker = {
 
                 table.innerHTML += `
                     <tr>
-                        <td>${data.leaveType || '-'}</td>
-                        <td>${data.dayType || '-'}</td>
-                        <td>${data.fromDate || '-'}</td>
-                        <td>${data.toDate || '-'}</td>
-                        <td>${data.reason || '-'}</td>
-                        <td><strong style="color: ${statusColor};">${data.status || '-'}</strong></td>
+                        <td>${escHTML(data.leaveType || '-')}</td>
+                        <td>${escHTML(data.dayType || '-')}</td>
+                        <td>${escHTML(data.fromDate || '-')}</td>
+                        <td>${escHTML(data.toDate || '-')}</td>
+                        <td>${escHTML(data.reason || '-')}</td>
+                        <td><strong style="color: ${statusColor};">${escHTML(data.status || '-')}</strong></td>
                     </tr>
                 `;
             });
@@ -1571,21 +1804,21 @@ const TaskTracker = {
 
             allLeaves.forEach(data => {
                 const id = data.id;
-                const escEmp = (data.employee || "").replace(/'/g, "\\'"); 
+                const escEmp = jsAttr(data.employee || "");  
                 
                 table.innerHTML += `
                     <tr>
-                        <td><strong>${data.employee}</strong></td>
-                        <td>${data.leaveType}</td>
-                        <td>${data.dayType}</td>
-                        <td>${data.fromDate}</td>
-                        <td>${data.toDate}</td>
-                        <td>${data.reason}</td>
-                        <td><strong>${data.status}</strong></td>
+                        <td><strong>${escHTML(data.employee)}</strong></td>
+                        <td>${escHTML(data.leaveType)}</td>
+                        <td>${escHTML(data.dayType)}</td>
+                        <td>${escHTML(data.fromDate)}</td>
+                        <td>${escHTML(data.toDate)}</td>
+                        <td>${escHTML(data.reason)}</td>
+                        <td><strong>${escHTML(data.status)}</strong></td>
                         <td>
                             ${data.status === 'Pending' ? `
-                            <button class="action-btn" style="background:#10b981;" onclick="TaskTracker.approveLeave('${id}', '${escEmp}', '${data.fromDate}', '${data.toDate}', '${data.dayType}')">Approve</button>
-                            <button class="action-btn delete-btn" onclick="TaskTracker.rejectLeave('${id}')">Reject</button>
+                            <button class="action-btn" style="background:#10b981;" onclick="TaskTracker.approveLeave('${jsAttr(id)}', '${escEmp}', '${jsAttr(data.fromDate)}', '${jsAttr(data.toDate)}', '${jsAttr(data.dayType)}')">Approve</button>
+                            <button class="action-btn delete-btn" onclick="TaskTracker.rejectLeave('${jsAttr(id)}')">Reject</button>
                             ` : '-'}
                         </td>
                     </tr>
@@ -1675,7 +1908,7 @@ const TaskTracker = {
             
             employeeList.forEach(u => {
                 if (u.role && u.role !== 'admin') {
-                    html += `<label style="color:white; cursor:pointer; display:block; margin-bottom:5px;"><input type="checkbox" value="${u.name}"> ${u.name}</label>`;
+                    html += `<label style="color:white; cursor:pointer; display:block; margin-bottom:5px;"><input type="checkbox" value="${escHTML(u.name)}"> ${escHTML(u.name)}</label>`;
                 }
             });
             
@@ -1759,16 +1992,16 @@ const TaskTracker = {
                     hasFolders = true;
                     let adminControls = user.role === "admin" ? `
                         <div style="margin-top: 15px; display:flex; gap:5px; justify-content:center;">
-                            <button class="action-btn delete-btn" onclick="event.stopPropagation(); TaskTracker.deleteDriveFolder('${docId}', '${folder.name.replace(/'/g, "\\'")}')">Delete</button>
+                            <button class="action-btn delete-btn" onclick="event.stopPropagation(); TaskTracker.deleteDriveFolder('${jsAttr(docId)}', '${jsAttr(folder.name)}')">Delete</button>
                         </div>
                     ` : '';
 
                     foldersList.innerHTML += `
                         <div class="card" style="cursor:pointer; text-align:center; padding: 25px 15px; border: 1px solid rgba(255,255,255,0.05); transition: 0.2s; background: rgba(0,0,0,0.2);" 
                              onmouseover="this.style.background='rgba(59, 130, 246, 0.1)'" onmouseout="this.style.background='rgba(0,0,0,0.2)'"
-                             onclick="TaskTracker.openDriveFolder('${folder.name.replace(/'/g, "\\'")}', ${canUpload})">
+                             onclick="TaskTracker.openDriveFolder('${jsAttr(folder.name)}', ${canUpload})">
                             <i class="fa-solid fa-folder-closed" style="font-size: 50px; color: #8b5cf6; margin-bottom: 15px;"></i>
-                            <h4 style="color: white; margin-bottom: 10px; font-size: 16px;">${folder.name}</h4>
+                            <h4 style="color: white; margin-bottom: 10px; font-size: 16px;">${escHTML(folder.name)}</h4>
                             <span style="font-size:11px; background: ${canUpload ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)'}; color: ${canUpload ? '#34d399' : '#f87171'}; padding: 4px 8px; border-radius: 6px; font-weight: bold;">
                                 ${canUpload ? '<i class="fa-solid fa-upload"></i> Can Upload' : '<i class="fa-solid fa-eye"></i> View Only'}
                             </span>
@@ -1839,7 +2072,8 @@ const TaskTracker = {
 
         try {
             const res = await fetch(`https://drive.co-doc.in/files/${encodeURIComponent(folderName)}`);
-            const files = await res.json();
+            const filesRaw = await res.json();
+            const files = Array.isArray(filesRaw) ? filesRaw.filter(f => typeof f === "string") : [];
             
             filesList.innerHTML = "";
             if (files.length === 0) {
@@ -1856,19 +2090,19 @@ const TaskTracker = {
 
                 let actionsHTML = isFolder 
                     ? `
-                        <button class="action-btn" style="background:#f59e0b; padding: 6px 12px; margin-right: 5px;" onclick="TaskTracker.openDriveFolder('${relativeSubPath}', ${canUpload})"><i class="fa-solid fa-folder-open"></i> Open</button>
+                        <button class="action-btn" style="background:#f59e0b; padding: 6px 12px; margin-right: 5px;" onclick="TaskTracker.openDriveFolder('${jsAttr(relativeSubPath)}', ${canUpload})"><i class="fa-solid fa-folder-open"></i> Open</button>
                         <a href="https://drive.co-doc.in/download?folder=${encodeURIComponent(folderName)}&file=${encodeURIComponent(displayName)}" class="action-btn" style="background:#3b82f6; text-decoration:none; display:inline-block; padding: 6px 12px;">Download Zip</a>
                       `
                     : `
-                        <a href="https://drive.co-doc.in/view?folder=${encodeURIComponent(folderName)}&file=${encodeURIComponent(file)}" target="_blank" class="action-btn" style="background:#eab308; text-decoration:none; display:inline-block; padding: 6px 12px; margin-right: 5px;">View</a>
+                        <a href="https://drive.co-doc.in/view?folder=${encodeURIComponent(folderName)}&file=${encodeURIComponent(file)}" target="_blank" rel="noopener noreferrer" class="action-btn" style="background:#eab308; text-decoration:none; display:inline-block; padding: 6px 12px; margin-right: 5px;">View</a>
                         <a href="https://drive.co-doc.in/download?folder=${encodeURIComponent(folderName)}&file=${encodeURIComponent(file)}" class="action-btn" style="background:#3b82f6; text-decoration:none; display:inline-block; padding: 6px 12px;">Download</a>
                       `;
 
                 filesList.innerHTML += `
                     <tr>
-                        <td ${isFolder ? `style="cursor:pointer; color:#f59e0b;" onclick="TaskTracker.openDriveFolder('${relativeSubPath}',${canUpload})"` : ''}>
+                        <td ${isFolder ? `style="cursor:pointer; color:#f59e0b;" onclick="TaskTracker.openDriveFolder('${jsAttr(relativeSubPath)}',${canUpload})"` : ''}>
                             <i class="fa-solid ${icon}" style="color:${isFolder ? '#f59e0b' : '#94a3b8'}; margin-right:8px;"></i> 
-                            <strong style="${!isFolder ? 'color:#e2e8f0;' : ''}">${displayName}</strong>
+                            <strong style="${!isFolder ? 'color:#e2e8f0;' : ''}">${escHTML(displayName)}</strong>
                         </td>
                         <td>${actionsHTML}</td>
                     </tr>
@@ -1896,7 +2130,7 @@ const TaskTracker = {
                 let relativePath = file.webkitRelativePath || file.name;
                 let totalChunks = Math.ceil(file.size / CHUNK_SIZE);
 
-                uploadBtn.innerHTML = `<i class='fa-solid fa-spinner fa-spin'></i> Uploading ${file.name}...`;
+                uploadBtn.innerHTML = `<i class='fa-solid fa-spinner fa-spin'></i> Uploading ${escHTML(file.name)}...`;
 
                 for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
                     let start = chunkIndex * CHUNK_SIZE;
@@ -1969,7 +2203,8 @@ window.onload = async () => {
         triggerFirecrackers();
     }
     
-    TaskTracker.checkAuth();
+    await authReady;
+    if (!TaskTracker.checkAuth()) return;
 
     syncUIClock().then(() => {
         console.log("Clock sync complete");

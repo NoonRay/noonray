@@ -237,7 +237,7 @@ function payslipPageHTML(p, s) {
 
     return `
     <div class="ps-page">
-        ${lh ? `<img class="ps-letterhead" src="${lh}" alt="">` : ""}
+        ${lh ? `<img class="ps-letterhead" src="${esc(lh)}" alt="">` : ""}
         <div class="ps-content" style="padding:${num(s.topMm)}mm ${num(s.sideMm)}mm ${num(s.bottomMm)}mm ${num(s.sideMm)}mm;">
             ${lh ? "" : `<div class="ps-nolh">${esc(s.companyName)}</div>`}
             <div class="ps-title">PAYSLIP FOR THE MONTH OF ${esc(p.monthLabel).toUpperCase()}</div>

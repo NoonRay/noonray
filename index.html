@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://*.googleapis.com https://www.gstatic.com https://drive.co-doc.in https://worldtimeapi.org; frame-src 'self' https://noonray-db777.firebaseapp.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>NoonRay Task Tracker</title>
 <link rel="stylesheet" href="styles.css?v=20261106">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"/>
@@ -55,8 +57,15 @@
         </div>
 
         <div class="dashboard-card calendar-card">
-            <div class="card-header">
+            <div class="card-header calendar-header">
                 <h3 id="monthYear"></h3>
+                <div class="calendar-controls">
+                    <button type="button" class="cal-nav-btn" id="calPrevBtn" title="Previous month" aria-label="Previous month"><i class="fa-solid fa-chevron-left"></i></button>
+                    <select id="calMonthSelect" class="cal-select" aria-label="Month"></select>
+                    <select id="calYearSelect" class="cal-select" aria-label="Year"></select>
+                    <button type="button" class="cal-nav-btn" id="calNextBtn" title="Next month" aria-label="Next month"><i class="fa-solid fa-chevron-right"></i></button>
+                    <button type="button" class="cal-today-btn" id="calTodayBtn">Today</button>
+                </div>
             </div>
 
             <div class="calendar-days">
@@ -70,6 +79,12 @@
             </div>
 
             <div class="calendar-dates" id="calendarDates"></div>
+
+            <div class="calendar-legend">
+                <span><i class="legend-dot legend-holiday"></i> Company holiday</span>
+                <span><i class="legend-dot legend-today"></i> Today</span>
+                <span id="calendarHolidayNote" class="calendar-holiday-note"></span>
+            </div>
         </div>
 
     </section>
