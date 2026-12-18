@@ -314,7 +314,7 @@ const users = [
       pwHash: "a98f022b9b8c3e58cc7008fdbbad860323c2889814b3787ac25622b7994969a5" },
     { email: "panchami", name: "Panchami D N", role: "intern", joiningDate: "2026-12-16",
       pwHash: "" },
-    { email: "Devoo", name: "Devoo B", role: "intern", joiningDate: "2026-12-16",
+    { email: "devoo", name: "Devoo B", role: "intern", joiningDate: "2026-12-16",
       pwHash: "" }
 ];
 
