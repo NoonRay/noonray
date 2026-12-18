@@ -83,6 +83,26 @@ then **Add user** again with the same email and password `NoonRay#` + the new pa
 `2028: [...]` list in the same format. Attendance, leave counting, the home-page calendar
 highlight and the holiday list all update automatically.
 
+## The TL role
+
+A **TL** can assign tasks to any employee/intern and create drive folders for anyone,
+but sees **only** the tasks they assigned and the folders they created. They don't see
+attendance, leaves, payslips, or other people's tasks. Admin still sees everything.
+
+**To make someone a TL** (an existing person or a new one), set their role to `TL` in
+three places, spelling the name identically:
+
+1. `app.js` -> `users` list: `role: "TL"`
+2. `app.js` -> `employeeList` inside `toggleCreateFolderForm`: leave them OFF this list
+   (that list is only people a folder can be shared *with*; a TL is a creator, not a target).
+3. `firestore.rules` -> `staff()`: `'username@noonray-db777.firebaseapp.com': {'name': '...', 'role': 'TL'},`
+
+Then upload `app.js` + `firestore.rules`, publish the rules, and set their Firebase password
+the usual way (`NoonRay#` + password). They log in and land on the Tasks/Drive page.
+
+Old tasks created before this change have no "assigned by" tag, so a TL won't see them.
+That's expected - a TL only ever sees tasks they personally assigned. Admin sees all of them.
+
 ## Optional extra hardening
 
 * Google Cloud Console → APIs & Services → Credentials → the "Browser key" → **Application

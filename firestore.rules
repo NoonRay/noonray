@@ -5,6 +5,7 @@ rules_version = '2';
 // Only publish AFTER the new website code is live and Email/Password sign-in is enabled (see README).
 //
 // When you add a new employee: add the same person here (username in lower case) and in app.js.
+// A TL is just a staff member with 'role': 'TL' below (and role: "TL" in app.js).
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -31,7 +32,8 @@ service cloud.firestore {
         'noor@noonray-db777.firebaseapp.com': {'name': 'Noor Alam', 'role': 'employee'},
         'madhu@noonray-db777.firebaseapp.com': {'name': 'Madhu Bhashini', 'role': 'intern'},
         'panchami@noonray-db777.firebaseapp.com': {'name': 'Panchami D N', 'role': 'intern'},
-        'devoo@noonray-db777.firebaseapp.com': {'name': 'Devoo B', 'role': 'intern'}
+        'devoo@noonray-db777.firebaseapp.com': {'name': 'Devoo B', 'role': 'intern'},
+        'abdul@noonray-db777.firebaseapp.com': {'name': 'Abdul', 'role': 'TL'}
       };
     }
 
@@ -44,6 +46,10 @@ service cloud.firestore {
     function isAdmin() { return signedIn() && me().role == 'admin'; }
     function myName()  { return me().name; }
     function owns(data) { return signedIn() && data.employee == myName(); }
+    function isTL()   { return signedIn() && me().role == 'TL'; }
+    // a TL may touch only the tasks they assigned / folders they created
+    function tlAssignedTask(data) { return isTL() && data.get('assignedBy', '') == myName(); }
+    function tlOwnsFolder(data)   { return isTL() && data.get('createdBy', '') == myName(); }
 
     // Today's date in India (YYYY-MM-DD), taken from Google's server clock
     function istToday() {
@@ -55,11 +61,15 @@ service cloud.firestore {
 
     // ---------- Tasks ----------
     match /tasks/{id} {
-      allow read: if isAdmin() || owns(resource.data);
-      allow create, delete: if isAdmin();
-      // employees may only change status / remarks of their own tasks
-      allow update: if isAdmin() || (owns(resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'remarks', 'updatedAt']));
+      allow read:   if isAdmin() || owns(resource.data) || tlAssignedTask(resource.data);
+      allow create: if isAdmin() || (isTL() && request.resource.data.assignedBy == myName());
+      allow delete: if isAdmin() || tlAssignedTask(resource.data);
+      allow update: if isAdmin()
+        // a TL may edit their own assigned tasks, but can't hand them off
+        || (tlAssignedTask(resource.data) && request.resource.data.assignedBy == myName())
+        // employees may only change status / remarks of their own tasks
+        || (owns(resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'remarks', 'updatedAt']));
     }
 
     // ---------- Projects ----------
@@ -109,8 +119,9 @@ service cloud.firestore {
 
     // ---------- Company drive folder list ----------
     match /drive_folders/{id} {
-      allow read: if signedIn();
-      allow write: if isAdmin();
+      allow read:          if signedIn();
+      allow create:        if isAdmin() || (isTL() && request.resource.data.createdBy == myName());
+      allow update, delete: if isAdmin() || tlOwnsFolder(resource.data);
     }
 
     // ---------- Home-page clock sync (public, contains only a server timestamp) ----------

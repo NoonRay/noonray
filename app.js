@@ -315,6 +315,8 @@ const users = [
     { email: "panchami", name: "Panchami D N", role: "intern", joiningDate: "2026-12-16",
       pwHash: "" },
     { email: "devoo", name: "Devoo B", role: "intern", joiningDate: "2026-12-16",
+      pwHash: "" },
+    { email: "abdul", name: "Abdul", role: "TL",
       pwHash: "" }
 ];
 
@@ -445,6 +447,18 @@ async function authenticate(user, password) {
 
 const currentPage = window.location.pathname.split("/").pop();
 
+// A TL (team-level) user shares the admin page but may only use Tasks and Drive.
+// This hides the other sidebar links; the database rules enforce the same limits.
+function applyTLRestrictions() {
+    const hide = ["employees", "projects", "calendar", "attendance", "leaves"];
+    document.querySelectorAll(".sidebar a").forEach(a => {
+        const oc = a.getAttribute("onclick") || "";
+        if (hide.some(h => oc.includes("'" + h + "'"))) a.style.display = "none";
+    });
+    const pay = document.getElementById("payslipNavLink");
+    if (pay) pay.style.display = "none";
+}
+
 const TaskTracker = {
     switchAdminView(view) {
         sessionStorage.setItem("currentAdminView", view); 
@@ -517,7 +531,7 @@ const TaskTracker = {
             const authMode = await authenticate(user, password);
             clearLoginFailures();
             sessionStorage.setItem("loggedInUser", JSON.stringify({ ...publicUser(user), authMode, loginAt: Date.now() }));
-            window.location.href = user.role === "admin" ? "admin.html" : "employee.html";
+            window.location.href = (user.role === "admin" || user.role === "TL") ? "admin.html" : "employee.html";
         } catch (e) {
             recordLoginFailure();
             alert(e.message || "Invalid Email or Password");
@@ -542,9 +556,11 @@ const TaskTracker = {
             signOut(auth).catch(() => {});
             window.location.replace("login.html"); return false;
         }
-        if(currentPage === "admin.html" && user.role !== "admin"){
+        if(currentPage === "admin.html" && user.role !== "admin" && user.role !== "TL"){
             window.location.replace("employee.html"); return false;
         }
+        // A TL may only use the Tasks and Drive sections.
+        if(currentPage === "admin.html" && user.role === "TL") applyTLRestrictions();
         sessionStorage.setItem("loggedInUser", JSON.stringify({ ...publicUser(user), authMode: stored.authMode, loginAt: stored.loginAt }));
 
         const username = document.getElementById("username");
@@ -697,6 +713,7 @@ const TaskTracker = {
                 return; 
             }
 
+            const _creator = JSON.parse(sessionStorage.getItem("loggedInUser"));
             const taskData = { title, description, employee, project, startDate, endDate };
 
             if (editTaskId) {
@@ -707,7 +724,8 @@ const TaskTracker = {
             } else {
                 taskData.status = "Not Started Yet";
                 taskData.remarks = "";
-                taskData.createdAt = serverTimestamp(); 
+                taskData.assignedBy = _creator?.name || "";
+                taskData.createdAt = serverTimestamp();
                 await addDoc(collection(db,"tasks"), taskData);
                 alert("Task Assigned");
                 this.clearForm();
@@ -772,6 +790,11 @@ const TaskTracker = {
             snapshot.forEach(docSnap => {
                 taskList.push({ id: docSnap.id, ...docSnap.data() });
             });
+
+            const _viewer = JSON.parse(sessionStorage.getItem("loggedInUser"));
+            if (_viewer && _viewer.role === "TL") {
+                taskList = taskList.filter(t => t.assignedBy === _viewer.name);
+            }
 
             const tasksByProject = {};
             taskList.forEach(task => {
@@ -1978,7 +2001,7 @@ const TaskTracker = {
 
         filesContainer.style.display = "none";
         foldersList.style.display = "grid";
-        if (user.role === "admin" && createBtn) createBtn.style.display = "block";
+        if ((user.role === "admin" || user.role === "TL") && createBtn) createBtn.style.display = "block";
 
         foldersList.innerHTML = "<p style='grid-column: 1/-1; color: white;'>Loading folders...</p>";
 
@@ -1991,12 +2014,25 @@ const TaskTracker = {
                 const folder = docSnap.data();
                 const docId = docSnap.id;
 
-                const canView = user.role === "admin" || folder.viewers.includes("All") || folder.viewers.includes(user.name);
-                const canUpload = user.role === "admin" || folder.uploaders.includes("All") || folder.uploaders.includes(user.name);
+                const vw = folder.viewers || [];
+                const up = folder.uploaders || [];
+                let canView, canUpload, canDelete;
+                if (user.role === "admin") {
+                    canView = true; canUpload = true; canDelete = true;
+                } else if (user.role === "TL") {
+                    // A TL sees and manages only the folders they created.
+                    canView = folder.createdBy === user.name;
+                    canUpload = folder.createdBy === user.name;
+                    canDelete = folder.createdBy === user.name;
+                } else {
+                    canView = vw.includes("All") || vw.includes(user.name);
+                    canUpload = up.includes("All") || up.includes(user.name);
+                    canDelete = false;
+                }
 
                 if (canView) {
                     hasFolders = true;
-                    let adminControls = user.role === "admin" ? `
+                    let adminControls = canDelete ? `
                         <div style="margin-top: 15px; display:flex; gap:5px; justify-content:center;">
                             <button class="action-btn delete-btn" onclick="event.stopPropagation(); TaskTracker.deleteDriveFolder('${jsAttr(docId)}', '${jsAttr(folder.name)}')">Delete</button>
                         </div>
@@ -2219,15 +2255,22 @@ window.onload = async () => {
     });
 
     if (currentPage === "admin.html") {
-        const savedView = sessionStorage.getItem("currentAdminView") || "tasks";
-        if (savedView === "employeeDetails") {
+        const _who = JSON.parse(sessionStorage.getItem("loggedInUser"));
+        const isTLUser = _who && _who.role === "TL";
+        if (isTLUser) applyTLRestrictions();
+
+        let savedView = sessionStorage.getItem("currentAdminView") || "tasks";
+        // A TL is limited to Tasks and Drive, whatever view was last open.
+        if (isTLUser && savedView !== "tasks" && savedView !== "drive") savedView = "tasks";
+
+        if (!isTLUser && savedView === "employeeDetails") {
             const savedEmpName = sessionStorage.getItem("currentEmployeeDetailName");
             if (savedEmpName) TaskTracker.viewEmployeeDetails(savedEmpName);
-            else TaskTracker.switchAdminView('employees'); 
+            else TaskTracker.switchAdminView('employees');
         } else {
             TaskTracker.switchAdminView(savedView);
         }
-        TaskTracker.updateLeaveBadge(); 
+        if (!isTLUser) TaskTracker.updateLeaveBadge();
     } else if (currentPage === "employee.html") {
         const savedView = sessionStorage.getItem("currentEmployeeView") || "dashboard";
         TaskTracker.switchEmployeeView(savedView);
