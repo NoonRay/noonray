@@ -33,7 +33,8 @@ service cloud.firestore {
         'madhu@noonray-db777.firebaseapp.com': {'name': 'Madhu Bhashini', 'role': 'intern'},
         'panchami@noonray-db777.firebaseapp.com': {'name': 'Panchami D N', 'role': 'intern'},
         'devoo@noonray-db777.firebaseapp.com': {'name': 'Devoo B', 'role': 'intern'},
-        'abdul@noonray-db777.firebaseapp.com': {'name': 'Abdul', 'role': 'TL'}
+        'abdul@noonray-db777.firebaseapp.com': {'name': 'Abdul Rasheed Ahmmed', 'role': 'TL'},
+        'santhosh@noonray-db777.firebaseapp.com': {'name': 'Santhosh Abraham', 'role': 'TL'}
       };
     }
 
