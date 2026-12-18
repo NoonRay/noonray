@@ -311,7 +311,11 @@ const users = [
     { email: "noor", name: "Noor Alam", role: "employee", joiningDate: "2026-09-15",
       pwHash: "90abbc7ce97c2e23ac900c6521f06925b09c3af6766b20dbc02dcb41772af229" },
     { email: "madhu", name: "Madhu Bhashini", role: "intern", joiningDate: "2026-11-16",
-      pwHash: "a98f022b9b8c3e58cc7008fdbbad860323c2889814b3787ac25622b7994969a5" }
+      pwHash: "a98f022b9b8c3e58cc7008fdbbad860323c2889814b3787ac25622b7994969a5" },
+    { email: "panchami", name: "Panchami D N", role: "intern", joiningDate: "2026-12-16",
+      pwHash: "" },
+    { email: "Devoo", name: "Devoo B", role: "intern", joiningDate: "2026-12-16",
+      pwHash: "" }
 ];
 
 function populateEmployeeDropdown() {
@@ -1901,7 +1905,9 @@ const TaskTracker = {
                 { name: "Sakthi Prasanna S", role: "employee" },
                 { name: "Devshree Avinash Vengurlekar", role: "intern" },
                 { name: "Noor Alam", role: "employee"},
-                { name: "Madhu Bhashini", role: "intern"}
+                { name: "Madhu Bhashini", role: "intern"},
+                { name: "Panchami", role: "intern"},
+                { name: "Devoo", role: "intern"}
             ];
 
             let html = '<label style="color:white; cursor:pointer; display:block; margin-bottom:5px;"><input type="checkbox" value="All" checked> All Employees</label>';
