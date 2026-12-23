@@ -125,15 +125,15 @@ const HOLIDAY_LIST_BY_YEAR = {
     2027: ["New Year         -01.01.2027",
            "Pongal           -15.01.2027",
            "Republic Day     -26.01.2027",
+           "Idu'l Fitr       -10.03.2027",
            "Good Friday      -26.03.2027",
            "Tamil New Year   -14.04.2027",
-           "Bakrid           -17.05.2027",
-           "Independence Day -15.08.2027",
-           "Vinayak Chaturthi-04.09.2027",
+           "May Day          -01.05.2027",
+           "Ganesh Chaturthi -04.09.2027",
            "Gandhi Jayanthi  -02.10.2027",
-           "Vijaya Dashami   -09.10.2027",
-           "Diwali           -28.10.2027",
-           "Christmas Day    -25.12.2027"]
+           "Dushsera         -08.10.2027",
+           "Diwali           -29.10.2027",
+           "Christmas Eve    -24.12.2027"]
 };
 
 // "YYYY-MM-DD" -> holiday name, built from every year above
