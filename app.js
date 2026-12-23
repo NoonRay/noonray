@@ -319,6 +319,8 @@ const users = [
     { email: "abdul", name: "Abdul Rasheed Ahmmed", role: "TL",
       pwHash: "" },
     { email: "santhosh", name: "Santhosh Abraham", role: "TL",
+      pwHash: "" },
+    { email: "abubakkar", name: "Abubakkar Siddiq M", role: "intern", joiningDate: "2026-12-21",
       pwHash: "" }
 ];
 
@@ -1932,7 +1934,8 @@ const TaskTracker = {
                 { name: "Noor Alam", role: "employee"},
                 { name: "Madhu Bhashini", role: "intern"},
                 { name: "Panchami D N", role: "intern"},
-                { name: "Devoo B", role: "intern"}
+                { name: "Devoo B", role: "intern"},
+                { name: "Abubakkar Siddiq M", role: "intern"}
             ];
 
             let html = '<label style="color:white; cursor:pointer; display:block; margin-bottom:5px;"><input type="checkbox" value="All" checked> All Employees</label>';
